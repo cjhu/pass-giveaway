@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #fff; --ink: #1c1c1a; --muted: #6b6a66; --line: #e4e2dc;
+    --accent: #1f5f4a; --accent-ink: #fff; --warn: #a3412b; --ok-bg: #eaf3ee;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: 15px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+  label.f { display: block; font-size: 14px; color: var(--muted); margin: 0 0 6px; }
+  input[type=text], input[type=tel] {
+    width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; margin-bottom: 14px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+  .pass { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .pass:first-of-type { border-top: 0; padding-top: 0; }
+  .pass .name { font-weight: 600; }
+  .pass .left { font-size: 13px; color: var(--muted); }
+  .pass .left.out { color: var(--warn); }
+  .stepper { display: flex; align-items: center; gap: 10px; }
+  .stepper button { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-size: 20px; line-height: 1; cursor: pointer; color: var(--ink); }
+  .stepper button:disabled { opacity: .35; cursor: default; }
+  .stepper .qty { min-width: 18px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .primary { width: 100%; font: inherit; font-weight: 600; padding: 14px; border: 0; border-radius: 12px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  .primary:disabled { opacity: .5; cursor: default; }
+  .msg { margin: 12px 0 0; font-size: 14px; color: var(--warn); min-height: 1em; }
+  .linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: 14px; color: var(--accent); text-decoration: underline; cursor: pointer; }
+  .success { background: var(--ok-bg); border-color: #cfe3d7; }
+  .success h2 { margin: 0 0 8px; font-size: 19px; }
+  .addr { font-size: 18px; font-weight: 600; margin: 12px 0 4px; }
+  .addr a { color: var(--accent); }
+  ul.got { margin: 6px 0 0; padding-left: 18px; }
+  .note { margin-top: 12px; }
+  .fine { font-size: 13px; color: var(--muted); margin-top: 14px; }
+  .hidden { display: none; }
+  .loading { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Free passes</h1>
+  <p class="sub">Up to 2 of each per person. Claim here, then grab your envelope from my porch. Address shows up after you claim.</p>
+
+  <div id="loading" class="card loading">Loading what's left…</div>
+
+  <!-- claim form -->
+  <form id="claimForm" class="card hidden" autocomplete="on">
+    <div id="passes"></div>
+    <div style="height:14px"></div>
+    <label class="f" for="name">Your name (goes on the envelope)</label>
+    <input id="name" type="text" autocomplete="name" maxlength="60" required>
+    <label class="f" for="phone">Phone (one claim per number)</label>
+    <input id="phone" type="tel" autocomplete="tel" inputmode="tel" required>
+    <button id="submitBtn" class="primary" type="submit">Claim</button>
+    <p id="claimMsg" class="msg"></p>
+  </form>
+
+  <div id="soldOut" class="card hidden"><strong>All passes have been claimed.</strong> Thanks everyone!</div>
+
+  <!-- success -->
+  <div id="result" class="card success hidden">
+    <h2 id="resTitle"></h2>
+    <div>You're getting:</div>
+    <ul class="got" id="resList"></ul>
+    <div class="addr" id="resAddr"></div>
+    <div class="note" id="resNote"></div>
+    <p class="fine">Screenshot this page so you have the address handy. Your envelope is labeled <strong id="resName"></strong>.</p>
+  </div>
+
+  <!-- lookup -->
+  <div id="lookupWrap">
+    <button id="lookupToggle" class="linkbtn" type="button">Already claimed? See your pickup details</button>
+    <form id="lookupForm" class="card hidden" style="margin-top:10px">
+      <label class="f" for="lName">Name you claimed with</label>
+      <input id="lName" type="text" autocomplete="name">
+      <label class="f" for="lPhone">Phone you claimed with</label>
+      <input id="lPhone" type="tel" inputmode="tel" autocomplete="tel">
+      <button class="primary" type="submit">Show my details</button>
+      <p id="lookupMsg" class="msg"></p>
+    </form>
+  </div>
+</main>
+
+<script>
+  var STORE_KEY = 'passGiveaway.claim.v1';
+  var DEVICE_KEY = 'passGiveaway.device.v1';
+  var state = { remaining: { guest: 0, fmv: 0 }, labels: {}, max: 2, qty: { guest: 0, fmv: 0 } };
+
+  function $(id) { return document.getElementById(id); }
+  function show(el, on) { el.classList.toggle('hidden', !on); }
+
+  function store(key, val) {
+    try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch (e) { return null; }
+  }
+  function deviceId() {
+    var id = store(DEVICE_KEY);
+    if (!id) {
+      id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+           : String(Date.now()) + Math.random().toString(36).slice(2);
+      store(DEVICE_KEY, id);
+    }
+    return id || '';
+  }
+
+  // ---- render ----
+  function renderPasses() {
+    var wrap = $('passes');
+    wrap.textContent = '';
+    ['guest', 'fmv'].forEach(function (key) {
+      var left = state.remaining[key];
+      var cap = Math.min(state.max, left);
+      if (state.qty[key] > cap) state.qty[key] = cap;
+
+      var row = document.createElement('div'); row.className = 'pass';
+      var info = document.createElement('div');
+      var nm = document.createElement('div'); nm.className = 'name'; nm.textContent = state.labels[key] || key;
+      var lf = document.createElement('div'); lf.className = 'left' + (left === 0 ? ' out' : '');
+      lf.textContent = left === 0 ? 'All claimed' : left + ' left';
+      info.appendChild(nm); info.appendChild(lf);
+
+      var st = document.createElement('div'); st.className = 'stepper';
+      var minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '−';
+      minus.setAttribute('aria-label', 'fewer ' + (state.labels[key] || key));
+      var q = document.createElement('span'); q.className = 'qty'; q.textContent = state.qty[key];
+      var plus = document.createElement('button'); plus.type = 'button'; plus.textContent = '+';
+      plus.setAttribute('aria-label', 'more ' + (state.labels[key] || key));
+      minus.disabled = state.qty[key] <= 0;
+      plus.disabled = state.qty[key] >= cap;
+      minus.onclick = function () { state.qty[key]--; renderPasses(); };
+      plus.onclick = function () { state.qty[key]++; renderPasses(); };
+      st.appendChild(minus); st.appendChild(q); st.appendChild(plus);
+
+      row.appendChild(info); row.appendChild(st);
+      wrap.appendChild(row);
+    });
+    $('submitBtn').disabled = (state.qty.guest + state.qty.fmv) === 0;
+  }
+
+  function renderStatus(s) {
+    state.remaining = s.remaining; state.labels = s.labels; state.max = s.max;
+    if (s.title) { $('title').textContent = s.title; document.title = s.title; }
+    show($('loading'), false);
+    var none = s.remaining.guest + s.remaining.fmv === 0;
+    var already = !!store(STORE_KEY);
+    show($('soldOut'), none && !already);
+    show($('claimForm'), !none && !already);
+    renderPasses();
+  }
+
+  function renderResult(r) {
+    var labels = r.labels || state.labels;
+    $('resTitle').textContent = "You're all set, " + r.name.split(' ')[0] + '!';
+    var list = $('resList'); list.textContent = '';
+    [['guest', r.guest], ['fmv', r.fmv]].forEach(function (p) {
+      if (!p[1]) return;
+      var li = document.createElement('li');
+      li.textContent = p[1] + ' × ' + (labels[p[0]] || p[0]);
+      list.appendChild(li);
+    });
+    var addr = $('resAddr'); addr.textContent = '';
+    var a = document.createElement('a');
+    a.href = 'https://maps.google.com/?q=' + encodeURIComponent(r.address);
+    a.target = '_blank'; a.rel = 'noopener';
+    a.textContent = r.address;
+    addr.appendChild(a);
+    $('resNote').textContent = (r.partial ? 'Heads up: fewer were left than you asked for, so you got what remained. ' : '') + r.pickupNote;
+    $('resName').textContent = r.name;
+    show($('result'), true);
+    show($('claimForm'), false);
+    show($('soldOut'), false);
+    show($('lookupForm'), false);
+    show($('lookupToggle'), false);
+    window.scrollTo(0, 0);
+  }
+
+  // ---- server calls ----
+  // Paste your Apps Script web app URL here (ends in /exec).
+  var API_URL = 'PASTE_YOUR_APPS_SCRIPT_URL_HERE';
+
+  function call(fn, arg, ok, bad) {
+    arg.action = fn;
+    // text/plain keeps this a "simple" request, so the browser skips the CORS preflight Apps Script can't answer
+    fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(arg) })
+      .then(function (res) { return res.json(); })
+      .then(ok)
+      .catch(function (e) { console.error(e); bad({ ok: false, message: 'Something went wrong. Please try again.' }); });
+  }
+
+  function loadStatus() {
+    fetch(API_URL + '?action=status')
+      .then(function (res) { return res.json(); })
+      .then(renderStatus)
+      .catch(function (e) { console.error(e); $('loading').textContent = "Couldn't load. Refresh to try again."; });
+  }
+
+  // ---- events ----
+  $('claimForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var btn = $('submitBtn'); btn.disabled = true; btn.textContent = 'Claiming…';
+    $('claimMsg').textContent = '';
+    call('claim', {
+      name: $('name').value, phone: $('phone').value,
+      guest: state.qty.guest, fmv: state.qty.fmv, device: deviceId()
+    }, function (r) {
+      btn.textContent = 'Claim';
+      if (r && r.ok) {
+        store(STORE_KEY, JSON.stringify(r));
+        renderResult(r);
+      } else {
+        $('claimMsg').textContent = (r && r.message) || 'Something went wrong.';
+        btn.disabled = false;
+        loadStatus(); // counts may have changed
+      }
+    }, function (r) {
+      btn.textContent = 'Claim'; btn.disabled = false;
+      $('claimMsg').textContent = r.message;
+    });
+  });
+
+  $('lookupToggle').addEventListener('click', function () {
+    show($('lookupForm'), $('lookupForm').classList.contains('hidden'));
+  });
+
+  $('lookupForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    $('lookupMsg').textContent = '';
+    call('lookup', { name: $('lName').value, phone: $('lPhone').value }, function (r) {
+      if (r && r.ok) { store(STORE_KEY, JSON.stringify(r)); renderResult(r); }
+      else $('lookupMsg').textContent = (r && r.message) || 'Not found.';
+    }, function (r) { $('lookupMsg').textContent = r.message; });
+  });
+
+  // ---- start ----
+  (function init() {
+    var saved = store(STORE_KEY);
+    if (saved) {
+      try { renderResult(JSON.parse(saved)); show($('loading'), false); } catch (e) { /* ignore bad cache */ }
+    }
+    loadStatus();
+  })();
+</script>
+</body>
+</html>
